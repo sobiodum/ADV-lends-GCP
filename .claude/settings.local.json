@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cat:*)",
+      "Bash(python -m uvicorn:*)",
+      "Bash(npm run dev:*)",
+      "Bash(pip install:*)",
+      "Bash(npm install)",
+      "Bash(curl:*)",
+      "Bash(timeout 5 bash -c \"sleep 3 && curl -X POST http://localhost:5174/explain-investment -H ''Content-Type: application/json'' -d ''{\"\"description\"\":\"\"European semiconductor ETF\"\",\"\"tags\"\":\"\"Technology\"\",\"\"model_source\"\":\"\"cloud\"\",\"\"temperature\"\":0.3,\"\"bullet_count\"\":3}''\")",
+      "Bash(timeout 10 bash -c:*)",
+      "Bash(timeout 15 bash -c \"sleep 3 && curl -X POST http://localhost:5174/explain-investment -H ''Content-Type: application/json'' -d ''{\"\"description\"\":\"\"Global infrastructure ETF focused on renewable energy and EV charging networks\"\",\"\"tags\"\":\"\"Infrastructure, Clean Energy\"\",\"\"model_source\"\":\"\"cloud\"\",\"\"temperature\"\":0.3,\"\"bullet_count\"\":3}''\")",
+      "Bash(netstat:*)",
+      "Bash(findstr:*)",
+      "Bash(taskkill:*)",
+      "Bash(timeout 3 bash:*)",
+      "Bash(timeout 30 bash:*)",
+      "Bash(timeout 120 bash:*)",
+      "Bash(dir:*)",
+      "Bash(npm run build:*)",
+      "Bash(npx tsc:*)",
+      "Bash(python:*)",
+      "Bash(git push:*)",
+      "Bash(git rm:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

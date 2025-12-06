@@ -1,0 +1,16 @@
+# Environment
+.env
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+.idea/
+
+# ChromaDB (Stage 2)
+chroma_db/
+
+# Logs
+*.log

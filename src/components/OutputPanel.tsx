@@ -1,4 +1,6 @@
-import { Loader2, FileText, AlertCircle } from 'lucide-react';
+import { useState } from 'react';
+import { Loader2, FileText, AlertCircle, Copy, Check, Clock, Cpu } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 type OutputState = 'idle' | 'loading' | 'result' | 'error';
 
@@ -6,13 +8,54 @@ interface OutputPanelProps {
   state: OutputState;
   explanation: string | null;
   error: string | null;
+  model?: string | null;
+  generationTimeMs?: number | null;
+  tokensUsed?: number | null;
+  elapsedSeconds?: number;  // Live counter while loading
+}
+
+/**
+ * Format milliseconds to human-readable string
+ */
+function formatTime(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = (seconds % 60).toFixed(0);
+  return `${minutes}m ${remainingSeconds}s`;
 }
 
 /**
  * OutputPanel - Right column component for displaying results
  * Shows different states: idle, loading, result, or error
  */
-export function OutputPanel({ state, explanation, error }: OutputPanelProps) {
+export function OutputPanel({ 
+  state, 
+  explanation, 
+  error, 
+  model,
+  generationTimeMs,
+  tokensUsed,
+  elapsedSeconds = 0
+}: OutputPanelProps) {
+  const [copied, setCopied] = useState(false);
+
+  /**
+   * Copy explanation to clipboard
+   */
+  const handleCopy = async () => {
+    if (!explanation) return;
+    
+    try {
+      await navigator.clipboard.writeText(explanation);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy:', err);
+    }
+  };
+
   /**
    * Parse the explanation string into bullet points
    * Handles both "• " and "- " prefixed bullets, as well as numbered lists
@@ -73,22 +116,77 @@ export function OutputPanel({ state, explanation, error }: OutputPanelProps) {
         {state === 'loading' && (
           <div className="flex-1 flex flex-col items-center justify-center text-center">
             <div className="relative">
-              <Loader2 className="h-10 w-10 text-primary animate-spin-slow" />
-              <div className="absolute inset-0 h-10 w-10 rounded-full border-2 border-primary/20 animate-pulse-subtle" />
+              <Loader2 className="h-10 w-10 text-primary animate-spin" />
+              <div className="absolute inset-0 h-10 w-10 rounded-full border-2 border-primary/20 animate-pulse" />
             </div>
             <p className="text-muted-foreground text-sm mt-4">
-              Generating explanation from the LLM…
+              Generating explanation...
+            </p>
+            {elapsedSeconds > 0 && (
+              <div className="flex items-center gap-2 mt-2 text-xs text-muted-foreground">
+                <Clock className="h-3 w-3" />
+                <span>{elapsedSeconds}s elapsed</span>
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground/60 mt-2">
+              Local models can take 30-60+ seconds on CPU
             </p>
           </div>
         )}
 
         {/* Result State */}
         {state === 'result' && explanation && (
-          <div className="flex-1">
-            <div className="mb-4 pb-3 border-b border-border">
-              <h3 className="text-sm font-medium text-primary">Result</h3>
+          <div className="flex-1 flex flex-col">
+            {/* Result Header with metadata */}
+            <div className="mb-4 pb-3 border-b border-border flex items-center justify-between">
+              <div className="flex items-center gap-4">
+                <h3 className="text-sm font-medium text-primary">Result</h3>
+                {model && (
+                  <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Cpu className="h-3 w-3" />
+                    <span>{model}</span>
+                  </div>
+                )}
+                {generationTimeMs && (
+                  <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Clock className="h-3 w-3" />
+                    <span>{formatTime(generationTimeMs)}</span>
+                  </div>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleCopy}
+                className="h-8 px-2 text-muted-foreground hover:text-foreground"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-4 w-4 mr-1 text-green-500" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 mr-1" />
+                    Copy
+                  </>
+                )}
+              </Button>
             </div>
-            {renderExplanation(explanation)}
+            
+            {/* Explanation content */}
+            <div className="flex-1">
+              {renderExplanation(explanation)}
+            </div>
+
+            {/* Footer with token info */}
+            {tokensUsed && (
+              <div className="mt-4 pt-3 border-t border-border">
+                <p className="text-xs text-muted-foreground">
+                  {tokensUsed} tokens generated
+                </p>
+              </div>
+            )}
           </div>
         )}
 
