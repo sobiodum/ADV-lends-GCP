@@ -4,7 +4,7 @@ import fitz  # PyMuPDF
 import pandas as pd
 from pathlib import Path
 from datetime import datetime
-from typing import List
+from typing import List, Callable, Optional
 from docx import Document
 from .models import RawDocument
 from .email_parsing import parse_bloomberg_msg
@@ -145,12 +145,17 @@ LOADERS = {
 }
 
 
-def load_documents_from_paths(paths: List[str]) -> List[RawDocument]:
+def load_documents_from_paths(
+    paths: List[str], 
+    progress_callback: Optional[Callable[[str, int, int], None]] = None
+) -> List[RawDocument]:
     """
     Scan multiple directories and load all supported documents.
 
     Args:
         paths: List of directory paths to scan
+        progress_callback: Optional callback function called after each document is loaded.
+                          Signature: (filename: str, idx: int, total: int) -> None
 
     Returns:
         List of RawDocument objects
@@ -159,22 +164,34 @@ def load_documents_from_paths(paths: List[str]) -> List[RawDocument]:
         ValueError: If any path doesn't exist
     """
     documents = []
-
+    
+    # First, collect all file paths to know total count
+    all_file_paths = []
     for dir_path in paths:
         path_obj = Path(dir_path)
         if not path_obj.exists():
             raise ValueError(f"Path does not exist: {dir_path}")
-
-        # Recursively find all supported files
-        for ext, loader in LOADERS.items():
+        
+        for ext in LOADERS.keys():
             for file_path in path_obj.rglob(f"*{ext}"):
-                try:
-                    doc = loader(str(file_path))
-                    documents.append(doc)
-                    logger.info(f"Loaded: {file_path.name}")
-                except Exception as e:
-                    logger.warning(f"Failed to load {file_path.name}: {e}")
-                    # Continue processing other files instead of crashing
-                    continue
+                all_file_paths.append((file_path, ext))
+    
+    total_files = len(all_file_paths)
+
+    # Now load documents with progress tracking
+    for idx, (file_path, ext) in enumerate(all_file_paths):
+        try:
+            loader = LOADERS[ext]
+            doc = loader(str(file_path))
+            documents.append(doc)
+            logger.info(f"Loaded: {file_path.name} ({idx + 1}/{total_files})")
+            
+            # Call progress callback if provided
+            if progress_callback:
+                progress_callback(file_path.name, idx, total_files)
+        except Exception as e:
+            logger.warning(f"Failed to load {file_path.name}: {e}")
+            # Continue processing other files instead of crashing
+            continue
 
     return documents

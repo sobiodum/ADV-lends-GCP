@@ -1,9 +1,9 @@
 """Embedding generation using sentence-transformers."""
 from sentence_transformers import SentenceTransformer
 import numpy as np
-from typing import List
+from typing import List, Optional
 import logging
-from .config import EMBEDDING_MODEL, EMBEDDING_BATCH_SIZE
+from backend.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -11,16 +11,22 @@ logger = logging.getLogger(__name__)
 class EmbeddingService:
     """Wrapper for sentence-transformers embedding model."""
 
-    _instance = None  # Singleton
-
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance.model = SentenceTransformer(EMBEDDING_MODEL)
-            cls._instance.batch_size = EMBEDDING_BATCH_SIZE
-            print(f"Loaded embedding model: {EMBEDDING_MODEL}")
-            print(f"Embedding batch size: {EMBEDDING_BATCH_SIZE}")
-        return cls._instance
+    def __init__(self, model_name: Optional[str] = None):
+        """Initialize embedding service with configurable model.
+        
+        Args:
+            model_name: Name of the sentence-transformers model to use.
+                       If None, uses settings.EMBEDDING_MODEL from config/env.
+        """
+        if model_name is None:
+            model_name = settings.EMBEDDING_MODEL
+        
+        self.model_name = model_name
+        self.batch_size = settings.EMBEDDING_BATCH_SIZE
+        self.model = SentenceTransformer(model_name)
+        
+        logger.info(f"Loaded embedding model: {model_name}")
+        logger.info(f"Embedding batch size: {self.batch_size}")
 
     def encode_batch(self, texts: List[str]) -> np.ndarray:
         """

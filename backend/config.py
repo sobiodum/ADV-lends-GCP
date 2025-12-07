@@ -32,6 +32,7 @@ class Settings:
     # Local LLM Configuration (Ollama)
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
+    OLLAMA_TIMEOUT: int = int(os.getenv("OLLAMA_TIMEOUT", "900"))  # 15 minutes default
 
     # Research Corpus Paths (for Stage 2 RAG) - supports multiple directories
     RESEARCH_CORPUS_PATHS: list[str] = [
@@ -68,3 +69,70 @@ class Settings:
 
 
 settings = Settings()
+
+
+# ============================================================================
+# Available Embedding Models Registry
+# ============================================================================
+# This is the single source of truth for available embedding models.
+# These models are exposed via /api/rag/embedding-models endpoint.
+# To use a model: (1) ensure it's in this list, (2) set EMBEDDING_MODEL in .env, (3) re-index corpus.
+
+AVAILABLE_EMBEDDING_MODELS = [
+    {
+        "id": "sentence-transformers/all-MiniLM-L6-v2",
+        "name": "all-MiniLM-L6-v2 (Fast, 384d)",
+        "dimensions": 384
+    },
+    {
+        "id": "sentence-transformers/all-mpnet-base-v2",
+        "name": "all-mpnet-base-v2 (Quality, 768d)",
+        "dimensions": 768
+    },
+    {
+        "id": "BAAI/bge-small-en-v1.5",
+        "name": "BGE Small (Fast, 384d)",
+        "dimensions": 384
+    },
+    {
+        "id": "BAAI/bge-large-en-v1.5",
+        "name": "BGE Large (Quality, 1024d)",
+        "dimensions": 1024
+    },
+]
+
+
+# ============================================================================
+# Available Local Models Registry
+# ============================================================================
+# This is the single source of truth for local Ollama models.
+# Only models listed here will be exposed via /models endpoint.
+# To add a new model: (1) add entry here, (2) pull model in Ollama, (3) restart backend.
+
+AVAILABLE_LOCAL_MODELS = [
+    {
+        "id": "llama3.1:8b",
+        "name": "Llama 3.1 8B (General)",
+        "recommended": "general"
+    },
+    {
+        "id": "llama3.1:70b",
+        "name": "Llama 3.1 70B (High Quality)",
+        "recommended": "quality"
+    },
+    {
+        "id": "llama3-8b-finance-rag-q4",
+        "name": "Llama 3 8B Finance RAG (Q4)",
+        "recommended": "finance"
+    },
+    {
+        "id": "llama3-8b-finance-rag-q8",
+        "name": "Llama 3 8B Finance RAG (Q8 - High Quality)",
+        "recommended": "finance",
+    },
+    {
+        "id": "phi3:medium",
+        "name": "Phi-3 Medium (Fast)",
+        "recommended": "speed"
+    },
+]

@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from backend.config import settings
+from backend.config import settings, AVAILABLE_LOCAL_MODELS
 from backend.llm import CloudLLMClient, LLMClient
 from backend.llm.base import LLMError
 from backend.llm.local import LocalLLMClient
@@ -121,6 +121,7 @@ class ModelInfo(BaseModel):
     name: str = Field(..., description="Human-readable name")
     source: Literal["cloud", "local"] = Field(..., description="Model source")
     size: Optional[str] = Field(default=None, description="Model size")
+    recommended: Optional[str] = Field(default=None, description="Recommendation category (general/quality/finance/speed)")
 
 
 class ModelsResponse(BaseModel):
@@ -206,6 +207,15 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Local LLM not configured")
 
+    # Ensure NLTK data is available at startup (triggers download if needed)
+    # This is handled by importing the chunking module which runs _ensure_nltk_data()
+    try:
+        from backend.rag import chunking
+        logger.info("NLTK data verified for text chunking")
+    except RuntimeError as e:
+        logger.error(f"Failed to initialize NLTK data: {e}")
+        logger.error("RAG indexing will not work until NLTK data is available")
+
     # Initialize RAG orchestrator with optional OpenAI and Claude clients
     rag_orchestrator = RAGOrchestrator(
         openai_client=openai_client,
@@ -288,8 +298,9 @@ async def health_check():
 async def list_models():
     """
     List available models for both cloud and local LLMs.
-
-    Returns all models that can be used with the /explain-investment endpoint.
+    
+    Uses AVAILABLE_LOCAL_MODELS registry as the single source of truth.
+    Only returns models that are both registered AND actually available in Ollama.
     """
     models: list[ModelInfo] = []
 
@@ -301,31 +312,45 @@ async def list_models():
                 name="Claude 3.5 Sonnet",
                 source="cloud",
                 size=None,
+                recommended=None,
             )
         )
 
-    # Add local models from Ollama
+    # Add local models using registry
     if local_client and local_client.is_available():
         try:
-            local_models = await local_client.list_models()
-            for model in local_models:
-                # Parse model info
-                model_name = model.get("name", "unknown")
-                # Extract size from model details if available
-                size_bytes = model.get("size")
-                size_str = None
-                if size_bytes:
-                    size_gb = size_bytes / (1024 ** 3)
-                    size_str = f"{size_gb:.1f}GB"
-
-                models.append(
-                    ModelInfo(
-                        id=model_name,
-                        name=model_name,
-                        source="local",
-                        size=size_str,
+            # Get all models from Ollama for size information
+            ollama_models = await local_client.list_models()
+            ollama_models_dict = {m["name"]: m for m in ollama_models}
+            
+            # Check each registered model
+            for registered_model in AVAILABLE_LOCAL_MODELS:
+                model_id = registered_model["id"]
+                
+                # Check if this registered model is actually available in Ollama
+                is_available = await local_client.check_model_available(model_id)
+                
+                if is_available:
+                    # Get size info if available
+                    size_str = None
+                    if model_id in ollama_models_dict:
+                        size_bytes = ollama_models_dict[model_id].get("size")
+                        if size_bytes:
+                            size_gb = size_bytes / (1024 ** 3)
+                            size_str = f"{size_gb:.1f}GB"
+                    
+                    models.append(
+                        ModelInfo(
+                            id=model_id,
+                            name=registered_model["name"],
+                            source="local",
+                            size=size_str,
+                            recommended=registered_model["recommended"],
+                        )
                     )
-                )
+                else:
+                    logger.debug(f"Registered model '{model_id}' not found in Ollama")
+                    
         except Exception as e:
             logger.warning(f"Failed to list local models: {e}")
 

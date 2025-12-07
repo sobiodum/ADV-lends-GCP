@@ -5,13 +5,15 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { Search, Lightbulb, ShieldAlert, FileText, Database } from "lucide-react";
+import { Search, Lightbulb, ShieldAlert, FileText, Database, History } from "lucide-react";
 import { RAGModelInfoBox } from "@/components/rag/RAGModelInfoBox";
 import { RAGQueryPanel } from "@/components/rag/RAGQueryPanel";
 import { TradeIdeasPanel } from "@/components/rag/TradeIdeasPanel";
 import { RiskSummaryPanel } from "@/components/rag/RiskSummaryPanel";
+import { QueryLedgerTable } from "@/components/rag/QueryLedgerTable";
+import { QueryDetailDrawer } from "@/components/rag/QueryDetailDrawer";
 import { fetchRAGQuery } from "@/lib/api";
-import type { RAGSource, RAGContextChunk } from "@/lib/api";
+import type { RAGSource, RAGContextChunk, QueryLogEntry } from "@/lib/api";
 
 export default function RAGPage() {
   const [activeTab, setActiveTab] = useState("query");
@@ -23,6 +25,20 @@ export default function RAGPage() {
   const [avgRelevanceScore, setAvgRelevanceScore] = useState<number | undefined>(undefined);
   const [avgRecencyScore, setAvgRecencyScore] = useState<number | undefined>(undefined);
   const [topicsCovered, setTopicsCovered] = useState<string[] | undefined>(undefined);
+  
+  // Query ledger state
+  const [selectedLogTimestamp, setSelectedLogTimestamp] = useState<string | null>(null);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+
+  const handleLogRowClick = (log: QueryLogEntry) => {
+    setSelectedLogTimestamp(log.timestamp);
+    setIsDrawerOpen(true);
+  };
+
+  const handleDrawerClose = () => {
+    setIsDrawerOpen(false);
+    setSelectedLogTimestamp(null);
+  };
 
   const handleQuerySubmit = async (
     query: string,
@@ -90,7 +106,7 @@ export default function RAGPage() {
         <RAGModelInfoBox />
         
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full mt-6">
-          <TabsList className="grid w-full grid-cols-3 mb-6">
+          <TabsList className="grid w-full grid-cols-4 mb-6">
             <TabsTrigger value="query">
               <Search className="mr-2 h-4 w-4" />
               Query
@@ -102,6 +118,10 @@ export default function RAGPage() {
             <TabsTrigger value="risk-summary">
               <ShieldAlert className="mr-2 h-4 w-4" />
               Risk Summary
+            </TabsTrigger>
+            <TabsTrigger value="history">
+              <History className="mr-2 h-4 w-4" />
+              Query History
             </TabsTrigger>
           </TabsList>
 
@@ -126,7 +146,22 @@ export default function RAGPage() {
           <TabsContent value="risk-summary">
             <RiskSummaryPanel />
           </TabsContent>
+
+          <TabsContent value="history">
+            <QueryLedgerTable
+              onRowClick={handleLogRowClick}
+              autoRefresh={true}
+              refreshInterval={30000}
+            />
+          </TabsContent>
         </Tabs>
+
+        {/* Query Detail Drawer */}
+        <QueryDetailDrawer
+          isOpen={isDrawerOpen}
+          onClose={handleDrawerClose}
+          timestamp={selectedLogTimestamp}
+        />
       </main>
 
       {/* Footer */}

@@ -29,6 +29,63 @@ class ChromaVectorStore:
         )
         print(f"ChromaDB initialized at {persist_dir}")
 
+    def set_metadata(self, key: str, value: str) -> None:
+        """
+        Set metadata on the collection.
+        
+        Args:
+            key: Metadata key
+            value: Metadata value (must be string)
+        """
+        # Get current metadata
+        current_metadata = self.collection.metadata or {}
+        
+        # Update with new key-value pair
+        updated_metadata = {**current_metadata, key: value}
+        
+        # Modify collection metadata
+        self.collection.modify(metadata=updated_metadata)
+        logger.info(f"Set collection metadata: {key} = {value}")
+
+    def get_metadata(self, key: str) -> Optional[str]:
+        """
+        Get metadata value from the collection.
+        
+        Args:
+            key: Metadata key
+            
+        Returns:
+            Metadata value or None if not found
+        """
+        if not self.collection.metadata:
+            return None
+        return self.collection.metadata.get(key)
+
+    def reset(self) -> None:
+        """
+        Danger: Delete the current Chroma collection and all stored embeddings.
+        The next time the vector store is used, a fresh collection will be created.
+        
+        This is primarily used when switching embedding models (e.g. from MiniLM 384-dim
+        to BGE Large 1024-dim) to avoid dimension mismatch errors.
+        """
+        collection_name = self.collection.name
+        
+        try:
+            # Delete existing collection
+            self.client.delete_collection(name=collection_name)
+            logger.info(f"Deleted Chroma collection: {collection_name}")
+        except Exception as e:
+            # If collection doesn't exist, that's fine
+            logger.warning(f"Could not delete collection (may not exist): {e}")
+        
+        # Recreate fresh empty collection with same configuration
+        self.collection = self.client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"}  # Cosine similarity
+        )
+        logger.info(f"Created fresh empty Chroma collection: {collection_name}")
+
     def add_chunks(self, chunks: List[Chunk]) -> int:
         """
         Add chunks with embeddings to vector store.

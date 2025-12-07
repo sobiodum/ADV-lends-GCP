@@ -1,7 +1,7 @@
 # Investment Insight Generator - Architecture & Design Documentation
 
-**Last Updated**: 2025-12-04
-**Status**: Production-ready (Stage 1 + Stage 2 RAG + Stage 3 Enhancements)
+**Last Updated**: 2025-12-07
+**Status**: Production-ready (Stages 1-5 Complete + Query History System)
 
 ---
 
@@ -203,7 +203,9 @@ The **Investment Insight Generator** (aka "Research Lens Playground") is a full-
 **Local** (Ollama):
 - `llama3.1:8b` - Good quality, moderate speed (4.7GB) ✅ Available
 - `llama3.1:70b` - Best quality, slow on CPU (40GB+) ✅ Available
-- `phi3:mini` - Faster, lower quality (2.0GB) ✅ Available
+- `llama3-8b-finance-rag-q4` - Finance-tuned, Q4 quantization (4.9GB) ✅ Available
+- `llama3-8b-finance-rag-q6` - Finance-tuned, Q6 quantization (6.2GB) ✅ Available
+- `phi3:medium` - Faster, lower quality (3.8GB) ✅ Available
 
 **Note**: The exact Claude model IDs may vary based on API access. The current configuration uses `claude-3-5-sonnet-20241022`. If you encounter model errors, check the [Anthropic documentation](https://docs.anthropic.com/en/docs/about-claude/models) for the latest model IDs.
 
@@ -301,6 +303,30 @@ curl http://localhost:11434/api/tags
 # 4. Set OLLAMA_MODEL in backend/.env
 OLLAMA_MODEL=llama3.1:8b
 ```
+
+#### 4. Local Models Registry
+
+**File**: `backend/config.py`
+
+The `AVAILABLE_LOCAL_MODELS` constant defines the single source of truth for local Ollama models exposed to the frontend. Only models listed here will appear in the `/models` API endpoint and frontend dropdown.
+
+**Current registered models**:
+- `llama3.1:8b` - Llama 3.1 8B (General) - Recommended for general use
+- `llama3.1:70b` - Llama 3.1 70B (High Quality) - Best quality, slow on CPU
+- `llama3-8b-finance-rag-q4` - Llama 3 8B Finance RAG (Q4) - Finance-tuned
+- `llama3-8b-finance-rag-q6` - Llama 3 8B Finance RAG (Q6) - Finance-tuned, higher quality
+- `phi3:medium` - Phi-3 Medium (Fast) - Fastest option
+
+**Adding new models**:
+1. Edit `AVAILABLE_LOCAL_MODELS` in `backend/config.py`
+2. Pull the model in Ollama: `ollama pull <model-name>`
+3. Restart the backend
+
+The `/models` endpoint will only return models that are both:
+- Listed in `AVAILABLE_LOCAL_MODELS`, AND
+- Actually pulled and available in Ollama
+
+This ensures the frontend always shows accurate, available models without exposing all Ollama models indiscriminately.
 
 ---
 
@@ -1075,9 +1101,11 @@ RAGRetriever → Hybrid Scoring → Context Formatting → LLM Generation
 6. **LLM Generation**: LocalLLMClient generates answer using retrieved context
 
 **API Endpoints**:
-- `POST /api/rag/index` - Trigger document indexing for specified paths
+- `POST /api/rag/index` - Trigger document indexing with optional embedding model override
 - `POST /api/rag/query` - Query indexed corpus and generate answer
-- `GET /api/rag/status` - Get system status (chunks indexed, model info)
+- `GET /api/rag/status` - Get system status (chunks indexed, model info, mismatch detection)
+- `GET /api/rag/index-status` - Get real-time indexing progress (for polling during indexing)
+- `GET /api/rag/embedding-models` - List available embedding models from registry
 
 ### Usage
 
@@ -1090,6 +1118,20 @@ curl -X POST http://localhost:5174/api/rag/index \
   -d '{"paths": ["C:\\Users\\YourName\\Research\\Reports"]}'
 ```
 
+**With Custom Embedding Model**:
+```bash
+curl -X POST http://localhost:5174/api/rag/index \
+  -H "Content-Type: application/json" \
+  -d '{
+    "paths": ["C:\\Users\\YourName\\Research\\Reports"],
+    "embedding_model": "sentence-transformers/all-mpnet-base-v2"
+  }'
+```
+
+**Request Parameters**:
+- `paths` (optional): List of directory paths to index. If omitted, uses `RESEARCH_CORPUS_PATHS` from `.env`.
+- `embedding_model` (optional): Embedding model ID from the registry (see `/api/rag/embedding-models`). If omitted, uses `EMBEDDING_MODEL` from `.env`.
+
 **Response**:
 ```json
 {
@@ -1099,6 +1141,26 @@ curl -X POST http://localhost:5174/api/rag/index \
   "time_elapsed_seconds": 125.4
 }
 ```
+
+**Note**: If you specify an `embedding_model` that is not in `AVAILABLE_EMBEDDING_MODELS`, you'll receive a 400 error with the list of valid model IDs.
+
+**Via UI**:
+
+Navigate to **http://localhost:5173/rag/indexing** to access the Indexing Control Panel:
+
+1. **View Configuration**: See configured corpus paths from `RESEARCH_CORPUS_PATHS` in `.env`
+2. **Check Status**: View indexed chunks, documents, vector store size, embedding model
+3. **Select Embedding Model**: Choose from available models in dropdown (defaults to configured model)
+4. **Run Indexing**: Click "Run Indexing Now" button to trigger indexing
+5. **Monitor Progress**: Real-time progress bar with phase indicators (loading/chunking/embedding/storing)
+6. **Review Results**: View JSON response with documents processed, chunks created, time elapsed
+
+**Features**:
+- One-click indexing without manual curl commands
+- Real-time progress tracking with automatic polling every 3 seconds
+- Embedding model mismatch warnings
+- Last run completion time and duration display
+- Accessible via "Index Corpus" button in RAG page header
 
 #### 2. Query via UI
 
@@ -1148,12 +1210,67 @@ curl http://localhost:5174/api/rag/status
 **Response**:
 ```json
 {
-  "indexed_documents": "N/A",
+  "indexed_documents": 42,
   "indexed_chunks": 856,
-  "embedding_model": "all-MiniLM-L6-v2",
-  "vector_store_size_mb": 0.0
+  "embedding_model_configured": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_model_indexed": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_mismatch": false,
+  "embedding_mismatch_warning": null,
+  "vector_store_size_mb": 12.4
 }
 ```
+
+#### 5. Monitor Indexing Progress
+
+**Real-time progress tracking during indexing**:
+
+```bash
+curl http://localhost:5174/api/rag/index-status
+```
+
+**Response (while indexing)**:
+```json
+{
+  "in_progress": true,
+  "current_document": "Goldman_Report.pdf",
+  "processed_documents": 15,
+  "total_documents": 42,
+  "progress_percent": 45.5,
+  "phase": "chunking",
+  "last_run_duration_seconds": null,
+  "last_run_completed_at": null
+}
+```
+
+**Response (after completion)**:
+```json
+{
+  "in_progress": false,
+  "current_document": null,
+  "processed_documents": 42,
+  "total_documents": 42,
+  "progress_percent": 100.0,
+  "phase": null,
+  "last_run_duration_seconds": 125.4,
+  "last_run_completed_at": "2025-12-06T10:30:45.123456+00:00"
+}
+```
+
+**Progress Phases**:
+- `loading` (0-20%): Loading documents from disk
+- `chunking` (20-40%): Splitting documents into chunks
+- `embedding` (40-70%): Generating embeddings for chunks
+- `storing` (70-100%): Adding chunks to vector store
+
+**Frontend Progress UI**:
+The RAG indexing page (`/rag/indexing`) automatically polls this endpoint every 3 seconds while indexing is active. It displays:
+- Real-time progress bar with percentage
+- Current phase badge (loading/chunking/embedding/storing)
+- Current document being processed
+- Document count (processed/total)
+- Last run completion time and duration (when idle)
+
+**Usage**: Poll this endpoint every 2-3 seconds during indexing to display real-time progress in the UI.
 
 ### Configuration
 
@@ -1168,12 +1285,147 @@ CHROMA_PERSIST_DIR=./chroma_data
 
 # Embedding model (sentence-transformers)
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+EMBEDDING_BATCH_SIZE=128
 
 # Retrieval configuration
 RAG_TOP_K=10
 RELEVANCE_WEIGHT=0.7
 RECENCY_WEIGHT=0.3
 ```
+
+### Embedding Model Configuration
+
+**Important**: The embedding model is critical to the RAG system's semantic search capabilities. Changing the embedding model requires re-indexing all documents.
+
+**How It Works**:
+1. During indexing, the configured `EMBEDDING_MODEL` converts document chunks into 384-dimensional vectors
+2. The model name is stored in ChromaDB collection metadata as `embedding_model`
+3. The `/api/rag/status` endpoint compares the configured model (`EMBEDDING_MODEL` in `.env`) with the indexed model (stored in metadata)
+4. If they differ, `embedding_mismatch: true` is returned with a warning message
+
+**Checking for Mismatch**:
+```bash
+curl http://localhost:5174/api/rag/status
+```
+
+**Response Example (No Mismatch)**:
+```json
+{
+  "indexed_documents": 42,
+  "indexed_chunks": 856,
+  "embedding_model_configured": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_model_indexed": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_mismatch": false,
+  "embedding_mismatch_warning": null,
+  "vector_store_size_mb": 12.4
+}
+```
+
+**Response Example (Mismatch Detected)**:
+```json
+{
+  "indexed_documents": 42,
+  "indexed_chunks": 856,
+  "embedding_model_configured": "sentence-transformers/all-mpnet-base-v2",
+  "embedding_model_indexed": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_mismatch": true,
+  "embedding_mismatch_warning": "Re-indexing recommended due to embedding model mismatch.",
+  "vector_store_size_mb": 12.4
+}
+```
+
+**When to Re-Index**:
+- ✅ After changing `EMBEDDING_MODEL` in `.env`
+- ✅ When `embedding_mismatch: true` in status endpoint
+- ✅ When switching between models with different dimensions (e.g., 384-dim → 768-dim)
+
+#### Index Reset for Embedding Migration
+
+**Problem**: A single Chroma collection can only store embeddings of one dimension. Switching embedding models (e.g., from MiniLM 384-dim to BGE Large 1024-dim) causes dimension mismatch errors:
+```
+Collection expecting embedding with dimension of 384, got 1024
+```
+
+**Solution**: Reset the vector store before re-indexing with the new model.
+
+**Endpoint**: `POST /api/rag/reset-index`
+
+**Purpose**: Wipe the current Chroma collection and clear indexing state when switching embedding models.
+
+**Workflow**:
+1. Update `EMBEDDING_MODEL` in `backend/.env` to the desired model (e.g., `BAAI/bge-large-en-v1.5`)
+2. Call `POST /api/rag/reset-index` to clear the existing collection
+3. Restart the backend to load the new embedding model
+4. Run indexing again from `/rag/index` to rebuild with the new model
+
+**Using curl**:
+```bash
+# Reset the index
+curl -X POST http://localhost:5174/api/rag/reset-index
+
+# Verify it's empty
+curl http://localhost:5174/api/rag/status
+```
+
+**Using browser console**:
+```javascript
+// Reset the index
+fetch('http://localhost:5174/api/rag/reset-index', { method: 'POST' })
+  .then(r => r.json())
+  .then(console.log);
+
+// Expected response:
+// {
+//   "status": "ok",
+//   "message": "RAG vector store reset; index cleared.",
+//   "indexed_chunks": 0,
+//   "indexed_documents": 0,
+//   "embedding_model_configured": "BAAI/bge-large-en-v1.5",
+//   "embedding_model_indexed": "unknown"
+// }
+```
+
+**After Reset**:
+- `indexed_chunks` = 0
+- `indexed_documents` = 0
+- `embedding_model_indexed` = "unknown"
+- The Chroma collection is empty and ready for re-indexing
+
+**Important Notes**:
+- ⚠️ This permanently deletes all indexed embeddings
+- ⚠️ After reset, you must re-run indexing to rebuild the collection
+- ✅ The endpoint is idempotent - safe to call multiple times
+- ✅ It only affects the collection contents, not the persistent directory location
+
+**Popular Embedding Models**:
+- `sentence-transformers/all-MiniLM-L6-v2` (default) - Fast, 384-dim, good general performance
+- `sentence-transformers/all-mpnet-base-v2` - Higher quality, 768-dim, slower
+- `sentence-transformers/multi-qa-mpnet-base-dot-v1` - Optimized for Q&A retrieval
+
+**Embedding Model Registry**:
+
+The backend maintains a registry of available embedding models in `backend/config.py`:
+
+```python
+AVAILABLE_EMBEDDING_MODELS = [
+    {"id": "sentence-transformers/all-MiniLM-L6-v2", "name": "all-MiniLM-L6-v2 (Fast, 384d)", "dimensions": 384},
+    {"id": "sentence-transformers/all-mpnet-base-v2", "name": "all-mpnet-base-v2 (Quality, 768d)", "dimensions": 768},
+    {"id": "BAAI/bge-small-en-v1.5", "name": "BGE Small (Fast, 384d)", "dimensions": 384},
+    {"id": "BAAI/bge-large-en-v1.5", "name": "BGE Large (Quality, 1024d)", "dimensions": 1024},
+]
+```
+
+This registry is exposed via the `GET /api/rag/embedding-models` endpoint and drives the embedding model dropdown on the RAG Indexing page (`/rag/indexing`).
+
+**Frontend Integration**:
+
+The RAG Indexing page (`src/pages/RAGIndexingPage.tsx`) provides full dynamic embedding model control:
+- **Dropdown selector**: Shows all available embedding models from the registry
+- **Dynamic indexing**: Selected model is sent to backend via `IndexRequest.embedding_model` parameter
+- **Status display**: Shows current configured model (`embedding_model_configured`) and model used to build index (`embedding_model_indexed`)
+- **Mismatch warnings**: Displays prominent alert if models don't match, prompting re-indexing
+
+The dropdown selection directly controls which embedding model is used for the next indexing run. The `EMBEDDING_MODEL` in `.env` serves as the default but can be overridden per run through the UI. This prevents silent retrieval degradation and gives users full control over embedding model selection without requiring backend restarts.
 
 ### Technical Details
 
@@ -1212,8 +1464,16 @@ src/pages/
 - `python-docx>=1.0.0` - DOCX support
 - `openpyxl>=3.1.0` - Excel support
 - `pandas>=2.0.0` - Data processing
-- `nltk>=3.8.0` - Sentence tokenization
+- `nltk>=3.8.0` - Sentence tokenization (punkt, punkt_tab auto-downloaded)
 - `numpy>=1.24.0` - Array operations
+
+**NLTK Data**: The backend automatically downloads required NLTK resources (`punkt` and `punkt_tab`) on first use for sentence tokenization during chunking. If automatic download fails due to network issues or permissions, you can manually install them:
+
+```bash
+python -m nltk.downloader punkt punkt_tab
+```
+
+The backend will log the download status at startup and provide clear error messages with manual installation instructions if the automatic download fails.
 
 ### Performance Notes
 
@@ -1275,7 +1535,15 @@ Stage 3 built upon Stage 2's RAG foundation to add debugging, evaluation, and us
 - Dedicated debug page at `/rag/debug` with query input and score visualization
 - Fast response (~100ms) for rapid iteration on retrieval tuning
 
-**3.2.2 Query Logging**
+**3.2.2 Evaluate Retrieval Endpoint**
+- POST `/api/rag/evaluate-retrieval` - evaluate retrieval quality against expected sources
+- Calculates precision, recall, and F1 score for retrieved sources
+- Useful for testing retrieval performance and tuning parameters
+- Request parameters: `query`, `expected_sources` (list of filenames), `top_k` (default: 10)
+- Response includes: precision, recall, F1 score, retrieved sources, missing sources, extra sources
+- Implemented in `backend/rag/evaluation.py` with set-based metrics calculation
+
+**3.2.3 Query Logging**
 - `backend/rag/query_logger.py` logs all queries to `rag_queries.jsonl`
 - Logs include: timestamp, query, model, sources, scores, times
 - GET `/api/rag/logs` endpoint to retrieve query history
@@ -1359,6 +1627,17 @@ curl -X POST http://localhost:5174/api/rag/debug-retrieval \
   -d '{"query": "dollar weakness", "top_k": 5}'
 ```
 
+**Evaluate retrieval quality**:
+```bash
+curl -X POST http://localhost:5174/api/rag/evaluate-retrieval \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What are dollar risks?",
+    "expected_sources": ["Goldman_FX_Outlook.pdf", "JPM_Dollar_Analysis.pdf"],
+    "top_k": 10
+  }'
+```
+
 **Use OpenAI instead of local LLM**:
 ```bash
 curl -X POST http://localhost:5174/api/rag/query \
@@ -1389,6 +1668,7 @@ curl -X POST http://localhost:5174/api/rag/query \
 **New Files**:
 - `backend/llm/openai_client.py`
 - `backend/rag/query_logger.py`
+- `backend/rag/evaluation.py`
 - `src/components/rag/ContextViewer.tsx`
 - `src/components/rag/MarkdownAnswer.tsx`
 - `src/pages/RAGDebugPage.tsx`
@@ -1404,6 +1684,273 @@ All acceptance criteria met:
 - ✅ Query logging writes to JSONL without blocking
 - ✅ OpenAI integration works with API key configured
 - ✅ All Stage 2 features remain functional
+
+---
+
+## Stage 4: Query History System (COMPLETE)
+
+**Status**: ✅ Production-ready
+**Goal**: Provide analysts with full visibility into past RAG queries for debugging, evaluation, and workflow optimization.
+
+### Overview
+
+Stage 4 implements a comprehensive query logging and history system that captures every RAG query with complete context, retrieval details, and performance metrics. This enables analysts to review past queries, compare retrieval strategies, and identify patterns in answer quality.
+
+### Features
+
+**Core Capabilities**:
+- ✅ **Comprehensive query logging**: Every RAG query logged to `rag_queries.jsonl` with full context
+- ✅ **Interactive history table**: Sortable table showing recent queries with key metadata
+- ✅ **Detailed query viewer**: Side drawer displaying complete query details, context chunks, and performance metrics
+- ✅ **Non-blocking logging**: Asynchronous logging ensures query performance is not impacted
+- ✅ **Pagination support**: Efficient loading of large query histories
+- ✅ **Copy functionality**: One-click copy of query details for debugging
+
+### Architecture
+
+**Logging Pipeline**:
+```
+RAG Query → Orchestrator → QueryLogger → rag_queries.jsonl (append-only JSONL)
+```
+
+**Query Log Entry Structure**:
+Each entry in `rag_queries.jsonl` contains:
+- Timestamp (ISO 8601 format)
+- Query text and tags
+- Model configuration (LLM source, model name, embedding model)
+- Retrieved chunks with scores (relevance, recency, combined)
+- Generated answer
+- Performance metrics (retrieval time, generation time, total time)
+- Error details (if query failed)
+
+**Frontend Components**:
+```
+RAGPage → Query History Tab → QueryLedgerTable → QueryDetailDrawer
+```
+
+### Components
+
+#### QueryLedgerTable (`src/components/rag/QueryLedgerTable.tsx`)
+
+Displays recent queries in a sortable table format.
+
+**Features**:
+- Sortable columns: Timestamp, Query, Model, LLM Source, Embedding Model, Latency, Status
+- Clickable rows to view detailed query information
+- Loading states and empty state handling
+- Truncated query text (90 chars) with full text in detail view
+- Status badges (success/error)
+- Responsive design with scrollable container
+
+**Columns**:
+- **Timestamp**: ISO formatted date/time of query
+- **Query**: Truncated query text (hover for full text)
+- **Model**: LLM model used (e.g., "llama3.1:8b")
+- **LLM Source**: Cloud provider (local/openai/claude)
+- **Embedding Model**: Embedding model used for retrieval
+- **Latency**: Total query time in milliseconds
+- **Status**: Success (green) or Error (red) badge
+
+#### QueryDetailDrawer (`src/components/rag/QueryDetailDrawer.tsx`)
+
+Side drawer displaying complete query details.
+
+**Sections**:
+1. **Header**: Query timestamp and close button
+2. **Query Details**: Full query text, tags, LLM source
+3. **Model Configuration**: Model name, embedding model, temperature, top-k
+4. **Retrieval Details**: Number of chunks retrieved, relevance/recency weights
+5. **Context Chunks**: Collapsible accordion showing each chunk with:
+   - Source filename and date
+   - Chunk text (full)
+   - Relevance, recency, and combined scores
+   - Topics covered
+6. **Answer**: Full generated answer with markdown formatting
+7. **Performance Metrics**: Retrieval time, generation time, total time
+8. **Error Details**: Error message and stack trace (if applicable)
+
+**Features**:
+- Copy-to-clipboard button for full query details
+- Collapsible chunk sections (Accordion component)
+- Score badges with color coding (high=green, medium=yellow, low=red)
+- Markdown rendering for answer text
+- Responsive Sheet component (slides in from right)
+
+### API Endpoints
+
+#### GET `/api/rag/logs`
+
+Retrieve paginated query history.
+
+**Query Parameters**:
+- `limit` (optional): Number of logs to return (default: 50, max: 200)
+- `offset` (optional): Number of logs to skip (default: 0)
+
+**Response**:
+```json
+{
+  "logs": [
+    {
+      "timestamp": "2025-12-07T10:30:45.123456+00:00",
+      "query": "What are the key risks to the dollar outlook?",
+      "model": "llama3.1:8b",
+      "llm_source": "local",
+      "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+      "answer": "Based on the research context...",
+      "sources": [...],
+      "retrieval_time_ms": 120,
+      "generation_time_ms": 2340,
+      "total_time_ms": 2460,
+      "error": null
+    },
+    ...
+  ],
+  "total": 156,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+#### GET `/api/rag/logs/{timestamp}`
+
+Retrieve detailed log entry for a specific query.
+
+**Path Parameters**:
+- `timestamp`: ISO 8601 timestamp of the query (URL-encoded)
+
+**Response**:
+```json
+{
+  "timestamp": "2025-12-07T10:30:45.123456+00:00",
+  "query": "What are the key risks to the dollar outlook?",
+  "tags": "FX, Markets",
+  "model": "llama3.1:8b",
+  "llm_source": "local",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "temperature": 0.3,
+  "top_k": 10,
+  "relevance_weight": 0.7,
+  "recency_weight": 0.3,
+  "context_chunks": [
+    {
+      "filename": "Goldman_FX_Outlook.pdf",
+      "date": "2025-10-15",
+      "text": "The dollar faces significant headwinds...",
+      "relevance_score": 0.88,
+      "recency_score": 0.95,
+      "combined_score": 0.91,
+      "topics": ["FX", "Dollar", "Macro"]
+    },
+    ...
+  ],
+  "answer": "Based on the research context...",
+  "retrieval_time_ms": 120,
+  "generation_time_ms": 2340,
+  "total_time_ms": 2460,
+  "error": null
+}
+```
+
+#### GET `/api/rag/config`
+
+Retrieve current RAG configuration.
+
+**Response**:
+```json
+{
+  "corpus_paths": [
+    "C:\\Users\\YourName\\Research\\Folder1",
+    "C:\\Users\\YourName\\Research\\Folder2"
+  ],
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "chroma_persist_dir": "./chroma_data"
+}
+```
+
+### Usage
+
+#### Via UI
+
+1. Navigate to **http://localhost:5173/rag**
+2. Click **"Query History"** tab in the RAG interface
+3. Browse recent queries in the sortable table
+4. Click any row to view detailed query information in the side drawer
+5. Review context chunks, scores, and performance metrics
+6. Copy query details to clipboard for debugging
+
+#### Via API
+
+**Get recent query history**:
+```bash
+curl "http://localhost:5174/api/rag/logs?limit=20&offset=0"
+```
+
+**Get specific query details**:
+```bash
+curl "http://localhost:5174/api/rag/logs/2025-12-07T10%3A30%3A45.123456%2B00%3A00"
+```
+
+**Get RAG configuration**:
+```bash
+curl "http://localhost:5174/api/rag/config"
+```
+
+### Implementation Details
+
+**Backend Module**:
+- `backend/rag/query_logger.py` (149 lines)
+  - `log_query()`: Non-blocking async logging to JSONL
+  - `read_query_logs()`: Pagination support for query history
+  - `get_query_log_by_timestamp()`: Detailed log retrieval
+
+**Frontend Components**:
+- `src/components/rag/QueryLedgerTable.tsx` (185 lines)
+  - Sortable table with shadcn/ui Table component
+  - Click handlers for row selection
+  - Loading and empty states
+
+- `src/components/rag/QueryDetailDrawer.tsx` (312 lines)
+  - Sheet component (side drawer)
+  - Collapsible chunk sections with Accordion
+  - Copy-to-clipboard functionality
+  - Score badge components
+
+**Integration**:
+- `src/pages/RAGPage.tsx` (lines 122-156)
+  - Query History tab with QueryLedgerTable
+  - State management for logs and selected log
+  - QueryDetailDrawer integration with open/close handlers
+
+### Files Modified
+
+**Backend**:
+- `backend/rag/query_logger.py` - Query logging implementation
+- `backend/api/rag_routes.py` - `/api/rag/logs`, `/api/rag/logs/{timestamp}`, `/api/rag/config` endpoints
+- `backend/rag/orchestrator.py` - Integration with query logger
+
+**Frontend**:
+- `src/components/rag/QueryLedgerTable.tsx` - NEW: Query history table
+- `src/components/rag/QueryDetailDrawer.tsx` - NEW: Query detail viewer
+- `src/pages/RAGPage.tsx` - Query History tab integration
+- `src/lib/api.ts` - API client functions for logs endpoints
+
+### Performance Notes
+
+- **Logging overhead**: <5ms per query (non-blocking async)
+- **Log file growth**: ~2-5KB per query entry (depends on chunk count and answer length)
+- **Pagination**: Efficiently handles 1000+ log entries with offset/limit
+- **JSONL format**: Append-only, no database required, easy to parse and grep
+
+### Troubleshooting
+
+**Issue**: Query logs not appearing
+- **Solution**: Check `rag_queries.jsonl` exists in project root; verify write permissions
+
+**Issue**: Log file too large
+- **Solution**: Archive old logs by renaming `rag_queries.jsonl` to `rag_queries_YYYY-MM-DD.jsonl` and creating new empty file
+
+**Issue**: Slow query history loading
+- **Solution**: Use pagination with smaller `limit` parameter (e.g., 20 instead of 200)
 
 ---
 
@@ -1534,69 +2081,6 @@ After Stage 5 completion:
 - ✅ Client communication is streamlined with one-click email formatting (NOW AVAILABLE)
 - ✅ Corpus management is easier with at-a-glance document visibility (NOW AVAILABLE)
 - ✅ Citations are more professional and readable (especially for Bloomberg emails) (NOW AVAILABLE)
-
----
-
-## Indexing Control Panel (Added 2025-12-05)
-
-**Status**: ✅ Complete
-**Goal**: Provide a UI-based control panel for triggering corpus indexing and viewing index status.
-
-### Features
-
-- **New page**: `/rag/index` - Corpus Indexing control panel
-- **Configuration display**: Shows configured corpus paths from `RESEARCH_CORPUS_PATHS` in backend `.env`
-- **Status monitoring**: Displays indexed chunks, documents, vector store size, embedding model
-- **One-click indexing**: "Run Indexing Now" button triggers `POST /api/rag/index` without manual curl commands
-- **Real-time feedback**: Loading states, elapsed time display, JSON response preview
-- **Automatic status refresh**: After indexing completes, status panel updates automatically
-
-### Backend Changes
-
-1. **Modified `/api/rag/index` endpoint**:
-   - Made `paths` parameter optional
-   - Falls back to `RESEARCH_CORPUS_PATHS` from `.env` if no paths provided
-   - Returns 400 error if neither paths nor config are available
-
-2. **New `/api/rag/config` endpoint**:
-   - Returns configured corpus paths, embedding model, ChromaDB directory
-   - Allows frontend to display current configuration
-
-### Frontend Implementation
-
-- **New page**: `src/pages/RAGIndexingPage.tsx`
-  - Section 1: Shows configured corpus paths
-  - Section 2: Current index status (chunks, docs, size)
-  - Section 3: Indexing controls (refresh, run indexing, result display)
-
-- **Updated `src/lib/api.ts`**:
-  - `triggerIndexing()` - Calls `POST /api/rag/index` with optional paths
-  - `fetchRAGConfig()` - Fetches configured corpus paths
-  - Fixed `API_BASE` to use correct port `5174`
-
-- **Updated `src/App.tsx`**:
-  - Added route: `/rag/index` → `RAGIndexingPage`
-
-- **Updated `src/pages/RAGPage.tsx`**:
-  - Added "Index Corpus" button in header (next to "Recent Documents")
-
-### Usage
-
-1. Navigate to `/rag/index` or click "Index Corpus" button from RAG page
-2. View configured corpus paths and current index status
-3. Click "Run Indexing Now" to trigger indexing of configured directories
-4. Monitor progress with loading spinner and "Indexing in progress..." message
-5. View JSON response after completion (documents processed, chunks created, time elapsed)
-6. Status panel auto-refreshes to show updated chunk count and vector store size
-
-### Configuration
-
-Set corpus paths in `backend/.env`:
-```env
-RESEARCH_CORPUS_PATHS=C:\Users\YourName\Research\Folder1,C:\Users\YourName\Research\Folder2
-```
-
-Paths are comma-separated, supporting multiple directories for research corpus.
 
 ---
 

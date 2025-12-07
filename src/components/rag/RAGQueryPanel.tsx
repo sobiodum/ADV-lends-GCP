@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Slider } from "@/components/ui/slider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Badge } from "@/components/ui/badge";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, Search, AlertCircle, ChevronDown, ChevronRight, Mail, Check } from "lucide-react";
@@ -85,9 +86,23 @@ export function RAGQueryPanel({
       try {
         const response = await fetchModels();
         setAvailableModels(response.models);
-        // Set default model if available
-        if (response.models.length > 0 && !selectedModel) {
-          setSelectedModel(response.models[0].id);
+        
+        // Set default model based on source
+        if (response.models.length > 0) {
+          const localModels = response.models.filter(m => m.source === 'local');
+          
+          if (llmSource === 'local' && localModels.length > 0) {
+            // Prefer finance-tuned models for local
+            const financeQ4 = localModels.find(m => m.id === 'llama3-8b-finance-rag-q4');
+            const financeQ6 = localModels.find(m => m.id === 'llama3-8b-finance-rag-q6');
+            const llama8b = localModels.find(m => m.id === 'llama3.1:8b');
+            
+            const defaultLocal = financeQ4 || financeQ6 || llama8b || localModels[0];
+            setSelectedModel(defaultLocal.id);
+          } else {
+            // For cloud, use first available
+            setSelectedModel(response.models[0].id);
+          }
         }
       } catch (err) {
         console.error('Failed to load models:', err);
@@ -102,7 +117,7 @@ export function RAGQueryPanel({
   useEffect(() => {
     if (availableModels.length === 0) return;
     
-    // Find first available model for the selected source
+    // Find available models for the selected source
     const filteredModels = availableModels.filter(model => {
       if (llmSource === 'local') return model.source === 'local';
       if (llmSource === 'openai') return model.id.startsWith('gpt-');
@@ -110,9 +125,19 @@ export function RAGQueryPanel({
       return false;
     });
     
-    // If current model is not compatible with new source, switch to first available
+    // If current model is not compatible with new source, switch to appropriate default
     if (filteredModels.length > 0 && !filteredModels.find(m => m.id === selectedModel)) {
-      setSelectedModel(filteredModels[0].id);
+      if (llmSource === 'local') {
+        // Prefer finance-tuned models for local
+        const financeQ4 = filteredModels.find(m => m.id === 'llama3-8b-finance-rag-q4');
+        const financeQ6 = filteredModels.find(m => m.id === 'llama3-8b-finance-rag-q6');
+        const llama8b = filteredModels.find(m => m.id === 'llama3.1:8b');
+        const defaultModel = financeQ4 || financeQ6 || llama8b || filteredModels[0];
+        setSelectedModel(defaultModel.id);
+      } else {
+        // For cloud models, use first available
+        setSelectedModel(filteredModels[0].id);
+      }
     }
   }, [llmSource, availableModels]);
 
@@ -285,7 +310,18 @@ export function RAGQueryPanel({
                     })
                     .map(model => (
                       <SelectItem key={model.id} value={model.id}>
-                        {model.name}{model.size ? ` (${model.size})` : ''}
+                        <div className="flex items-center gap-2">
+                          <span>{model.name}</span>
+                          {model.recommended && (
+                            <Badge variant="secondary" className="text-xs">
+                              {model.recommended === 'finance' && 'Finance'}
+                              {model.recommended === 'speed' && 'Fast'}
+                              {model.recommended === 'quality' && 'High Quality'}
+                              {model.recommended === 'general' && 'General'}
+                            </Badge>
+                          )}
+                          {model.size && <span className="text-muted-foreground text-xs">({model.size})</span>}
+                        </div>
                       </SelectItem>
                     ))}
                   {availableModels.filter(model => {

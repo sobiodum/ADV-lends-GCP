@@ -1158,16 +1158,16 @@ export function useRAGQuery() {
    pip install -r requirements.txt
    ```
 
-3. Download NLTK data (for sentence tokenization):
-   ```python
-   import nltk
-   nltk.download('punkt')
+3. **NLTK data is now auto-downloaded**: The `backend/rag/chunking.py` module automatically downloads required NLTK resources (`punkt` and `punkt_tab`) on first import. If automatic download fails due to network issues or permissions, the backend will log a clear error message with manual installation instructions:
+   ```bash
+   python -m nltk.downloader punkt punkt_tab
    ```
 
 **Acceptance Criteria**:
 - ✅ All dependencies install without errors
 - ✅ Can import: `import chromadb`, `from sentence_transformers import SentenceTransformer`
 - ✅ Can import: `import fitz` (PyMuPDF), `import extract_msg`, `import docx`
+- ✅ NLTK resources are automatically verified and downloaded at backend startup
 - ✅ NLTK punkt tokenizer available
 
 ---
@@ -5022,3 +5022,153 @@ After Stage 5:
 ---
 
 **End of Stage 5 Implementation Guide**
+
+---
+
+## Local Models Registry
+
+**Location**: `backend/config.py`
+
+The `AVAILABLE_LOCAL_MODELS` constant is the single source of truth for local Ollama models. It defines which models are exposed via the `/models` API endpoint and displayed in the frontend.
+
+**Structure**:
+```python
+AVAILABLE_LOCAL_MODELS = [
+    {"id": "model-id", "name": "Human Readable Name", "recommended": "category"},
+    ...
+]
+```
+
+**Adding new local models**:
+1. Edit `AVAILABLE_LOCAL_MODELS` in `backend/config.py`
+2. Pull the model in Ollama: `ollama pull <model-id>`
+3. Restart the backend server
+
+The system will automatically detect which registered models are actually available in Ollama and only expose those to the frontend.
+
+**Note**: If `OLLAMA_MODEL` in `.env` is set to a model not in the registry, a warning will be logged but the system will continue to function.
+
+---
+
+## Embedding Model Configuration
+
+**Important**: When changing the embedding model, always check the status endpoint and re-index if needed.
+
+**How to change embedding models**:
+1. Update `EMBEDDING_MODEL` in `backend/.env` (e.g., change from `sentence-transformers/all-MiniLM-L6-v2` to `sentence-transformers/all-mpnet-base-v2`)
+2. Check status: `GET /api/rag/status`
+3. If `embedding_mismatch: true`, re-index all documents: `POST /api/rag/index`
+
+**Status endpoint fields**:
+- `embedding_model_configured`: Current model from `.env`
+- `embedding_model_indexed`: Model used to build the current index (stored in ChromaDB metadata)
+- `embedding_mismatch`: Boolean flag indicating if configured ≠ indexed
+- `embedding_mismatch_warning`: Non-null warning message if mismatch detected
+
+**Why this matters**: Semantic search requires query embeddings to be generated with the same model used for document embeddings. Using mismatched models will produce poor retrieval results.
+
+**API Indexing with Custom Embedding Model**:
+
+The `POST /api/rag/index` endpoint now accepts an optional `embedding_model` parameter:
+
+```bash
+curl -X POST http://localhost:5174/api/rag/index \
+  -H "Content-Type: application/json" \
+  -d '{
+    "paths": ["C:\\Research\\Reports"],
+    "embedding_model": "sentence-transformers/all-mpnet-base-v2"
+  }'
+```
+
+- If `embedding_model` is provided, it must be a valid ID from `AVAILABLE_EMBEDDING_MODELS`
+- If invalid, returns 400 error with list of valid model IDs
+- If omitted, uses `EMBEDDING_MODEL` from `.env` / settings
+- The specified model is validated and used only for that indexing run
+- The model used is stored in ChromaDB metadata and reflected in `/api/rag/status`
+
+**Frontend Integration**:
+- **Embedding model registry**: `AVAILABLE_EMBEDDING_MODELS` in `backend/config.py` defines the list of available models
+- **API endpoint**: `GET /api/rag/embedding-models` returns the registry (used by frontend dropdown)
+- **Frontend helpers**: Use `fetchEmbeddingModels()` from `src/lib/api.ts` to load available models
+- **Status fields**: `RAGStatusResponse` includes `embedding_model_configured`, `embedding_model_indexed`, `embedding_mismatch`, and `embedding_mismatch_warning`
+- **RAGIndexingPage**: Displays embedding model dropdown, shows configured vs indexed model, and displays prominent warning alert when mismatch is detected
+- **Dynamic embedding selection**: The frontend dropdown is fully wired to the backend - selected embedding model is sent in `IndexRequest.embedding_model` when triggering indexing
+
+The RAG Indexing page (`/rag/indexing`) now provides full visibility into embedding model configuration and alerts users when re-indexing is needed. Users can select any available embedding model from the dropdown, and the selection will be used for the next indexing run. The .env EMBEDDING_MODEL setting serves as the default but can be overridden per run.
+
+---
+
+## Indexing Progress Tracking
+
+The backend now tracks indexing progress in real-time and exposes it via `GET /api/rag/index-status`.
+
+**Progress State Structure**:
+```json
+{
+  "in_progress": false,
+  "current_document": null,
+  "processed_documents": 0,
+  "total_documents": 0,
+  "progress_percent": 0.0,
+  "phase": null,
+  "last_run_duration_seconds": null,
+  "last_run_completed_at": null
+}
+```
+
+**Progress Phases**:
+- `loading` (0-20%): Loading documents from filesystem
+- `chunking` (20-40%): Splitting documents into chunks
+- `embedding` (40-70%): Generating embeddings
+- `storing` (70-100%): Adding to vector store
+
+**Implementation Details**:
+- Progress state is stored in `RAGOrchestrator.indexing_state` instance variable
+- `index_corpus()` updates state throughout the indexing pipeline
+- `load_documents_from_paths()` accepts optional `progress_callback` for fine-grained loading progress
+- State is cleaned up in `finally` block to ensure consistency even on errors
+
+**Frontend Integration (COMPLETE)**:
+- ✅ `fetchIndexStatus()` function in `src/lib/api.ts` with TypeScript `IndexStatus` interface
+- ✅ Automatic polling every 3 seconds while indexing is active
+- ✅ Progress card displays:
+  - Real-time progress bar with percentage
+  - Current phase badge (loading/chunking/embedding/storing)
+  - Current document being processed
+  - Document count (processed/total)
+- ✅ Last run stats display when idle (completion time and duration)
+- ✅ "Run Indexing" button disabled when `in_progress: true`
+
+**Usage**:
+The RAG indexing page (`/rag/indexing`) automatically handles all progress tracking. When indexing starts, a blue progress card appears with an animated spinner icon. When complete, it disappears and shows the last run timestamp in the Current Index Status card.
+
+---
+
+## NLTK Data Management
+
+NLTK resources (`punkt` and `punkt_tab`) are required for sentence tokenization during text chunking. These are **automatically downloaded** on first use by `backend/rag/chunking.py`.
+
+**Auto-Download Behavior**:
+- When `chunking.py` is first imported (at backend startup), `_ensure_nltk_data()` runs automatically
+- Checks if `tokenizers/punkt` and `tokenizers/punkt_tab` are available
+- If missing, downloads them using `nltk.download()` with `quiet=True`
+- Logs download status: "Downloading missing NLTK data" → "NLTK data downloaded successfully"
+
+**Error Handling**:
+If automatic download fails (network issues, permissions, etc.), a `RuntimeError` is raised with clear instructions:
+```
+Failed to download NLTK data for chunking.
+Please run the following command manually:
+    python -m nltk.downloader punkt punkt_tab
+Original error: <exception details>
+```
+
+**Startup Verification**:
+`backend/main.py` imports `backend.rag.chunking` during startup to trigger NLTK data verification early, before the first indexing operation. This ensures any download issues are caught immediately with clear error messages in the startup logs.
+
+**Manual Installation** (if needed):
+```bash
+python -m nltk.downloader punkt punkt_tab
+```
+
+See `claude.md` for additional details on NLTK dependencies.

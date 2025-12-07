@@ -19,7 +19,13 @@ def log_query(
     tags: Optional[str] = None,
     topics_filter: Optional[List[str]] = None,
     relevance_weight: float = 0.7,
-    recency_weight: float = 0.3
+    recency_weight: float = 0.3,
+    llm_source: Optional[str] = None,
+    embedding_model: Optional[str] = None,
+    token_count: Optional[int] = None,
+    status: str = "success",
+    error_message: Optional[str] = None,
+    prompt_details: Optional[dict] = None
 ) -> None:
     """
     Log RAG query to JSONL file.
@@ -35,6 +41,12 @@ def log_query(
         topics_filter: Optional topics filter applied
         relevance_weight: Relevance weight used
         recency_weight: Recency weight used
+        llm_source: LLM provider ("local", "openai", "claude")
+        embedding_model: Embedding model name
+        token_count: Total tokens used (if available)
+        status: Query status ("success" or "error")
+        error_message: Error details if status is "error"
+        prompt_details: Full prompt breakdown with context chunks preview
     """
     try:
         # Build log entry
@@ -61,7 +73,13 @@ def log_query(
             "retrieval_time_ms": retrieval_time_ms,
             "generation_time_ms": generation_time_ms,
             "total_time_ms": retrieval_time_ms + generation_time_ms,
-            "num_chunks_retrieved": len(chunks)
+            "num_chunks_retrieved": len(chunks),
+            "llm_source": llm_source,
+            "embedding_model": embedding_model,
+            "token_count": token_count,
+            "status": status,
+            "error_message": error_message,
+            "prompt_details": prompt_details if prompt_details else None
         }
 
         # Append to JSONL file (create if doesn't exist)
@@ -102,3 +120,30 @@ def read_query_logs(limit: int = 50, offset: int = 0) -> dict:
     except Exception as e:
         print(f"Warning: Failed to read query logs: {e}")
         return {"logs": [], "total": 0}
+
+
+def get_query_log_by_timestamp(timestamp: str) -> Optional[dict]:
+    """
+    Get a specific query log entry by timestamp.
+    
+    Args:
+        timestamp: ISO format timestamp string (e.g. "2025-12-07T10:30:45.123456")
+    
+    Returns:
+        Log entry dict if found, None otherwise
+    """
+    if not LOG_FILE.exists():
+        return None
+    
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    log_entry = json.loads(line)
+                    if log_entry.get("timestamp") == timestamp:
+                        return log_entry
+        return None
+        
+    except Exception as e:
+        print(f"Warning: Failed to read query log: {e}")
+        return None

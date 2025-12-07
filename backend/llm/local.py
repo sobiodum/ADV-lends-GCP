@@ -18,10 +18,13 @@ SETUP INSTRUCTIONS:
 """
 
 import httpx
+import logging
 from typing import Optional
 
 from .base import LLMClient, LLMResponse, LLMError
-from backend.config import settings
+from backend.config import settings, AVAILABLE_LOCAL_MODELS
+
+logger = logging.getLogger(__name__)
 
 
 # System prompt - same as cloud.py for consistency
@@ -86,7 +89,7 @@ class LocalLLMClient(LLMClient):
         self,
         model: Optional[str] = None,
         base_url: Optional[str] = None,
-        timeout: float = 300.0,  # 5 minutes - local models can be slow on CPU
+        timeout: Optional[float] = None,
     ):
         """
         Initialise the Ollama client.
@@ -95,12 +98,20 @@ class LocalLLMClient(LLMClient):
             model: Ollama model name (e.g., "phi3:mini", "llama3.1:8b").
                    Defaults to settings.OLLAMA_MODEL.
             base_url: Ollama server URL. Defaults to settings.OLLAMA_BASE_URL.
-            timeout: Request timeout in seconds. Default 5 minutes for CPU inference.
+            timeout: Request timeout in seconds. Defaults to settings.OLLAMA_TIMEOUT.
         """
         self.model = model or settings.OLLAMA_MODEL
         self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
-        self.timeout = timeout
+        self.timeout = timeout or settings.OLLAMA_TIMEOUT
         self._available: Optional[bool] = None
+        
+        # Validate model is in registry (warn if not, but don't fail)
+        registered_ids = [m["id"] for m in AVAILABLE_LOCAL_MODELS]
+        if self.model not in registered_ids:
+            logger.warning(
+                f"Model '{self.model}' is not in AVAILABLE_LOCAL_MODELS registry. "
+                f"Consider adding it to backend/config.py for better integration."
+            )
 
     def _get_client(self) -> httpx.AsyncClient:
         """Create an async HTTP client for Ollama API calls."""
@@ -301,3 +312,31 @@ class LocalLLMClient(LLMClient):
                 return []
         except Exception:
             return []
+
+    async def check_model_available(self, model_id: str) -> bool:
+        """
+        Check if a specific model is available in Ollama.
+        
+        Args:
+            model_id: The model identifier (e.g., "llama3.1:8b")
+            
+        Returns:
+            True if model is pulled and available, False otherwise
+        """
+        try:
+            async with self._get_client() as client:
+                response = await client.get("/api/tags")
+                if response.status_code != 200:
+                    return False
+                
+                data = response.json()
+                available_models = [m["name"] for m in data.get("models", [])]
+                
+                # Check for exact match or partial match
+                for available in available_models:
+                    if model_id == available or available.startswith(model_id.split(":")[0]):
+                        return True
+                
+                return False
+        except Exception:
+            return False

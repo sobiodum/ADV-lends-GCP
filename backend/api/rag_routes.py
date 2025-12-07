@@ -3,16 +3,22 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import datetime, timedelta
+import logging
 from backend.rag.evaluation import calculate_retrieval_metrics
 from backend.rag.trade_ideas_extractor import extract_trade_ideas, TradeIdea
 from backend.rag.risk_summarizer import summarize_risks
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 # Request/Response models
 class IndexRequest(BaseModel):
     paths: Optional[List[str]] = Field(None, description="List of directory paths to index (defaults to RESEARCH_CORPUS_PATHS from config)")
+    embedding_model: Optional[str] = Field(
+        None,
+        description="Embedding model to use (e.g. 'sentence-transformers/all-MiniLM-L6-v2'). If not provided, uses EMBEDDING_MODEL from config."
+    )
 
 
 class IndexResponse(BaseModel):
@@ -47,7 +53,10 @@ class RAGQueryResponse(BaseModel):
 class RAGStatusResponse(BaseModel):
     indexed_documents: int
     indexed_chunks: int
-    embedding_model: str
+    embedding_model_configured: str
+    embedding_model_indexed: str
+    embedding_mismatch: bool
+    embedding_mismatch_warning: Optional[str]
     vector_store_size_mb: float
 
 
@@ -95,12 +104,18 @@ class RiskSummaryResponse(BaseModel):
     topic: str
     investment_description: str
     chunks_analyzed: int
+
+
+class EmbeddingMetadataRequest(BaseModel):
+    embedding_model: str = Field(..., description="Embedding model ID to mark as indexed")
     
 
 @router.post("/rag/index", response_model=IndexResponse)
 async def index_documents(request: IndexRequest, app_request: Request):
-    """Trigger document indexing."""
-    from backend.config import settings
+    """Trigger document indexing with optional embedding model override."""
+    from backend.config import settings, AVAILABLE_EMBEDDING_MODELS
+    from backend.rag.orchestrator import RAGOrchestrator
+    
     rag = app_request.app.state.rag
 
     # Use provided paths or fall back to configured RESEARCH_CORPUS_PATHS
@@ -113,11 +128,33 @@ async def index_documents(request: IndexRequest, app_request: Request):
         )
 
     try:
-        result = await rag.index_corpus(paths)
+        # If embedding_model is provided, validate it and create temporary orchestrator
+        if request.embedding_model:
+            valid_ids = [m["id"] for m in AVAILABLE_EMBEDDING_MODELS]
+            if request.embedding_model not in valid_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid embedding model. Choose from: {valid_ids}"
+                )
+            
+            # Create temporary orchestrator with specified embedding model
+            logger.info(f"Using custom embedding model for indexing: {request.embedding_model}")
+            rag_temp = RAGOrchestrator(
+                embedding_model=request.embedding_model,
+                openai_client=rag.openai_client,
+                cloud_client=rag.cloud_client
+            )
+            result = await rag_temp.index_corpus(paths)
+        else:
+            # Use default orchestrator with configured embedding model
+            result = await rag.index_corpus(paths)
+        
         return IndexResponse(
             status="success",
             **result
         )
+    except HTTPException:
+        raise  # Re-raise validation errors
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -155,6 +192,29 @@ async def get_rag_status(app_request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/rag/index-status")
+async def get_index_status(app_request: Request):
+    """
+    Get real-time indexing progress status.
+    
+    Returns current state of indexing operation including:
+    - in_progress: Whether indexing is currently running
+    - current_document: Name of document currently being processed
+    - processed_documents: Number of documents processed so far
+    - total_documents: Total number of documents to process
+    - progress_percent: Progress percentage (0-100)
+    - phase: Current phase (loading, chunking, embedding, storing)
+    - last_run_duration_seconds: Duration of last completed indexing run
+    - last_run_completed_at: ISO timestamp of last completion
+    - embedding_batches_total: Total number of embedding batches (during embedding phase)
+    - embedding_batches_completed: Number of embedding batches completed
+    - embedding_last_batch_duration_seconds: Duration of last embedding batch in seconds
+    - embedding_total_duration_seconds: Total time spent on embedding so far
+    """
+    rag = app_request.app.state.rag
+    return rag.indexing_state
+
+
 @router.get("/rag/config")
 async def get_rag_config():
     """Get RAG configuration including corpus paths."""
@@ -164,6 +224,77 @@ async def get_rag_config():
         "corpus_paths": settings.RESEARCH_CORPUS_PATHS,
         "embedding_model": settings.EMBEDDING_MODEL,
         "chroma_persist_dir": settings.CHROMA_PERSIST_DIR
+    }
+
+
+@router.get("/rag/embedding-models")
+async def get_embedding_models():
+    """Get list of available embedding models."""
+    from backend.config import AVAILABLE_EMBEDDING_MODELS
+    
+    return {"models": AVAILABLE_EMBEDDING_MODELS}
+
+
+@router.post("/rag/set-embedding-model-indexed")
+async def set_embedding_model_indexed(request: EmbeddingMetadataRequest, app_request: Request):
+    """
+    Admin endpoint to manually set the embedding_model metadata in the vector store
+    and update the orchestrator's last_indexed_embedding_model.
+    This is useful to repair metadata after a long indexing run without re-indexing.
+    """
+    from backend.config import settings, AVAILABLE_EMBEDDING_MODELS
+    
+    rag = app_request.app.state.rag
+
+    # Validate that the provided model is in AVAILABLE_EMBEDDING_MODELS
+    valid_ids = [m["id"] for m in AVAILABLE_EMBEDDING_MODELS]
+    if request.embedding_model not in valid_ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid embedding model. Choose from: {valid_ids}",
+        )
+
+    # Persist in vector store metadata
+    rag.vector_store.set_metadata("embedding_model", request.embedding_model)
+
+    # Update in-memory fallback as well
+    rag._last_indexed_embedding_model = request.embedding_model
+
+    return {"status": "ok", "embedding_model_indexed": request.embedding_model}
+
+
+@router.post("/rag/reset-index")
+async def reset_rag_index(app_request: Request):
+    """
+    Danger: Wipe the current RAG vector store (Chroma collection) and clear indexing state.
+    
+    Use this before re-indexing when switching embedding models (e.g. from MiniLM to BGE Large).
+    This is necessary because a single Chroma collection can only store embeddings of one dimension.
+    Changing from 384-dim to 1024-dim requires resetting and rebuilding the index.
+    
+    Workflow:
+    1. Update EMBEDDING_MODEL in backend/.env to the desired model
+    2. Call POST /api/rag/reset-index
+    3. Restart backend
+    4. Run indexing again from /rag/index
+    
+    Returns:
+        Status dict with indexed_chunks=0 and current embedding config
+    """
+    rag = app_request.app.state.rag
+    
+    # Reset the vector store
+    result = await rag.reset_index()
+    
+    # Get current status to show empty index
+    status = rag.get_status()
+    
+    return {
+        **result,
+        "indexed_chunks": status["indexed_chunks"],
+        "indexed_documents": status["indexed_documents"],
+        "embedding_model_configured": status["embedding_model_configured"],
+        "embedding_model_indexed": status["embedding_model_indexed"],
     }
 
 
@@ -323,6 +454,44 @@ async def get_query_logs(limit: int = 50, offset: int = 0):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to read query logs: {str(e)}")
+
+
+@router.get("/rag/logs/{timestamp}")
+async def get_query_log_detail(timestamp: str):
+    """
+    Get full details of a specific query log entry by timestamp.
+    
+    This endpoint returns the complete log entry including:
+    - Full query and answer text
+    - Complete prompt_details with all context chunks
+    - All retrieved sources with scores
+    - Token counts and timing metrics
+    - Error details (if applicable)
+    
+    Args:
+        timestamp: ISO format timestamp string (e.g. "2025-12-07T10:30:45.123456")
+    
+    Returns:
+        Complete log entry dict with all fields
+        
+    Raises:
+        HTTPException 404: If no log found with this timestamp
+        HTTPException 500: If error reading log file
+    """
+    from backend.rag.query_logger import get_query_log_by_timestamp
+    
+    try:
+        log_entry = get_query_log_by_timestamp(timestamp)
+        if log_entry is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No query log found with timestamp: {timestamp}"
+            )
+        return log_entry
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read query log: {str(e)}")
 
 
 @router.post("/rag/trade-ideas", response_model=TradeIdeasResponse)
